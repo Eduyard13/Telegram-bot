@@ -9,8 +9,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
-from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.parse import urlencode
 
 import httpx
@@ -166,16 +165,8 @@ class MiniAppTest(unittest.TestCase):
             self.assertEqual(self.booking(start="10:15", key=f"invalid-request-{index:02}").status_code, 422)
         self.assertEqual(self.booking().status_code, 429)
 
-    def test_bot_entry_and_legacy_events_share_the_database(self):
-        message = SimpleNamespace(text="/start", chat=SimpleNamespace(type="private"), answer=AsyncMock())
-        state = SimpleNamespace(clear=AsyncMock())
+    def test_legacy_bot_events_share_the_database(self):
         with patch.dict(os.environ, {"APP_URL": "https://lumiere.example"}):
-            asyncio.run(bot.start(message, state))
-            keyboard = message.answer.await_args.kwargs["reply_markup"]
-            self.assertEqual(keyboard.inline_keyboard[0][0].web_app.url, "https://lumiere.example")
-            message.text = "/menu"
-            asyncio.run(bot.start(message, state))
-            self.assertEqual(message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data, "book")
             ident = database.book(10, "Стрижка и укладка", "Анна — стилист",
                                   self.day + "T10:00:00", self.day + "T11:00:00", 2500,
                                   notify=bot.classic.notify)

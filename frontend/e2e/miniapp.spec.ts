@@ -183,3 +183,23 @@ test('Telegram bridge layout and back action, plus catalog retry', async ({page}
   })
   await expect(page.getByRole('heading', {name: 'Красота начинается с вас'})).toBeVisible()
 })
+
+test('bot launch URLs open their intended sections', async ({page}) => {
+  const destinations = {
+    home: 'Красота начинается с вас',
+    booking: 'Выберите услугу',
+    services: 'Услуги и цены',
+    portfolio: 'Портфолио',
+    profile: 'Личный кабинет',
+    support: 'Связаться с салоном',
+  }
+  for (const [section, heading] of Object.entries(destinations)) {
+    await page.goto('/?section=' + section)
+    await expect(page.getByRole('heading', {name: heading, exact: true})).toBeVisible()
+  }
+  await expect(page.getByLabel('Сообщение')).toBeVisible()
+  await page.getByRole('button', {name: 'Назад', exact: true}).click()
+  await expect(page.getByRole('heading', {name: 'Личный кабинет'})).toBeVisible()
+  await page.goto('/?section=unknown')
+  await expect(page.getByRole('heading', {name: destinations.home})).toBeVisible()
+})

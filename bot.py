@@ -2,12 +2,14 @@ import asyncio
 import logging
 import os
 from datetime import datetime, timedelta, time
+from urllib.parse import parse_qsl, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
-from aiogram.filters import CommandStart, Command
+from aiogram.filters import CommandStart, Command, CommandObject
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
 from aiogram.fsm.context import FSMContext
+from aiogram.utils.deep_linking import create_start_link
 from catalog import SERVICES, MASTERS, SALON
 from backend import classic
 from backend.catalog import LEGACY_SERVICES
@@ -47,18 +49,54 @@ def slot_available(data, start, end):
         and db.available(data["master"], start.isoformat(), end.isoformat(), data.get("old", 0))
     )
 
-@dp.message(CommandStart())
+CLIENT_COMMANDS = {
+    "start": ("home", f"Добро пожаловать в {SALON}! Выберите услугу и запишитесь в приложении.", "Открыть LUMIÈRE"),
+    "book": ("booking", "Выберите услугу, мастера и удобное время.", "Записаться онлайн"),
+    "services": ("services", "Посмотрите услуги салона и цены.", "Услуги и цены"),
+    "portfolio": ("portfolio", "Посмотрите работы мастеров LUMIÈRE.", "Открыть портфолио"),
+    "profile": ("profile", "В личном кабинете можно посмотреть, перенести или отменить предстоящие записи.", "Личный кабинет"),
+    "help": ("support", "Запишитесь через /book, а для управления визитами откройте /profile. Если нужна помощь, напишите в салон.", "Связаться с салоном"),
+}
+
+
+def section_url(url: str, section: str) -> str:
+    parts = urlsplit(url)
+    query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "section"]
+    query.append(("section", section))
+    return parts._replace(query=urlencode(query)).geturl()
+
+
 @dp.message(Command("menu"))
-async def start(m: Message, state: FSMContext):
+async def legacy_menu(m: Message, state: FSMContext):
     await state.clear()
-    url = mini_app_url()
-    if url and m.chat.type == "private" and (m.text or "").split(maxsplit=1)[0].split("@")[0] == "/start":
-        markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-            text="Открыть LUMIÈRE", web_app=WebAppInfo(url=url)
-        )]])
-        await m.answer(f"Добро пожаловать в {SALON} ✨ Выберите услугу и запишитесь в приложении.", reply_markup=markup)
-        return
     await m.answer(f"Добро пожаловать в {SALON} ✨\n\nВаш персональный онлайн-администратор поможет выбрать услугу, мастера и удобное время.\n\nЭто демонстрационный салон: записи учебные, оплата не требуется.",reply_markup=menu())
+
+
+@dp.message(CommandStart())
+@dp.message(Command(*(name for name in CLIENT_COMMANDS if name != "start")))
+async def start(m: Message, state: FSMContext, command: CommandObject, bot: Bot):
+    url = mini_app_url()
+    if not url:
+        if command.command == "start":
+            await legacy_menu(m, state)
+        else:
+            await m.answer("Приложение пока недоступно. Откройте /menu, чтобы воспользоваться меню бота.")
+        return
+
+    name = command.command
+    if name == "start":
+        if command.args in CLIENT_COMMANDS:
+            name = command.args
+        if m.chat.type == "private":
+            await state.clear()
+    section, text, label = CLIENT_COMMANDS[name]
+    if m.chat.type == "private":
+        button = InlineKeyboardButton(text=label, web_app=WebAppInfo(url=section_url(url, section)))
+    else:
+        text += " Откройте раздел в личном чате с ботом."
+        button = InlineKeyboardButton(text=label, url=await create_start_link(bot, name))
+    await m.answer(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]))
+
 
 @dp.callback_query()
 async def handle(q: CallbackQuery, state: FSMContext, bot: Bot):

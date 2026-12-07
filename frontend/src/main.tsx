@@ -17,13 +17,20 @@ type Page = {name: Tab | 'detail' | 'history' | 'favorites' | 'offers' | 'suppor
   service?: Service; booking?: Booking}
 const activeStatuses = ['active', 'confirmed']
 
+function initialPages(): Page[] {
+  const section = new URLSearchParams(window.location.search).get('section')
+  if (section === 'support') return [{name: 'profile'}, {name: 'support'}]
+  const tab = tabs.find(([name]) => name === section)
+  return [{name: tab?.[0] ?? 'home'}]
+}
+
 function App() {
   const [catalog, setCatalog] = useState<Catalog>()
   const [catalogError, setCatalogError] = useState('')
   const [profile, setProfile] = useState<Profile>()
   const [profileError, setProfileError] = useState('')
   const [bookings, setBookings] = useState<Booking[]>()
-  const [pages, setPages] = useState<Page[]>([{name: 'home'}])
+  const [pages, setPages] = useState<Page[]>(initialPages)
   const [group, setGroup] = useState('hair')
   const [cancel, setCancel] = useState<Booking>()
   const [cancelError, setCancelError] = useState('')
