@@ -6,9 +6,13 @@ from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart, Command
-from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
 from aiogram.fsm.context import FSMContext
 from catalog import SERVICES, MASTERS, SALON
+from backend import classic
+from backend.catalog import LEGACY_SERVICES
+from backend.settings import Settings
+from backend.store import migrate
 import database as db
 
 load_dotenv()
@@ -29,10 +33,31 @@ HOME = [("🏠 Главное меню","home")]
 async def show(q, text, rows):
     await q.message.edit_text(text, reply_markup=kb(rows+[HOME]))
 
+def mini_app_url():
+    return os.getenv("APP_URL", "").strip()
+
+def options(category):
+    if mini_app_url():
+        return classic.offerings()[category]
+    return [(None, item) for item in SERVICES[category][1]]
+
+def slot_available(data, start, end):
+    return (
+        (not mini_app_url() or classic.slot_available(data["master"], start, end, data.get("service_id")))
+        and db.available(data["master"], start.isoformat(), end.isoformat(), data.get("old", 0))
+    )
+
 @dp.message(CommandStart())
 @dp.message(Command("menu"))
 async def start(m: Message, state: FSMContext):
     await state.clear()
+    url = mini_app_url()
+    if url and m.chat.type == "private" and (m.text or "").split(maxsplit=1)[0].split("@")[0] == "/start":
+        markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text="Открыть LUMIÈRE", web_app=WebAppInfo(url=url)
+        )]])
+        await m.answer(f"Добро пожаловать в {SALON} ✨ Выберите услугу и запишитесь в приложении.", reply_markup=markup)
+        return
     await m.answer(f"Добро пожаловать в {SALON} ✨\n\nВаш персональный онлайн-администратор поможет выбрать услугу, мастера и удобное время.\n\nЭто демонстрационный салон: записи учебные, оплата не требуется.",reply_markup=menu())
 
 @dp.callback_query()
@@ -49,7 +74,8 @@ async def handle(q: CallbackQuery, state: FSMContext, bot: Bot):
         await show(q,"Выберите направление красоты:", [[(v[0],"cat:"+k)] for k,v in SERVICES.items()])
     elif action == "prices":
         text = "💎 Услуги и цены\n"
-        for label,items in SERVICES.values():
+        for category, (label, _) in SERVICES.items():
+            items = [item for _, item in options(category)]
             text += "\n"+label+"\n"+"\n".join(f"{n} — {price:,} ₽ · {mins} мин".replace(",", " ") for n,price,mins in items)+"\n"
         await show(q,text,[[("📅 Записаться","book")]])
     elif action == "masters":
@@ -62,10 +88,20 @@ async def handle(q: CallbackQuery, state: FSMContext, bot: Bot):
         await show(q,"💬 Связь с администратором\n\nДемонстрационный салон. Реальные контакты не указаны. Для знакомства с системой воспользуйтесь онлайн-записью.",[[("Записаться","book")]])
     elif p[0] == "cat" and len(p)==2 and p[1] in SERVICES:
         k=p[1]
-        await show(q,SERVICES[k][0]+"\nВыберите услугу:", [[(f"{n} · {price} ₽",f"svc:{k}:{i}")] for i,(n,price,mins) in enumerate(SERVICES[k][1])]+[[("Назад","book")]])
-    elif p[0]=="svc" and len(p)==3 and p[1] in SERVICES and p[2].isdigit() and int(p[2])<len(SERVICES[p[1]][1]):
-        k=p[1]; n,price,mins=SERVICES[k][1][int(p[2])]
-        await state.update_data(service=n,price=price,mins=mins,category=k,old=0)
+        await show(q,SERVICES[k][0]+"\nВыберите услугу:", [[(f"{n} · {price} ₽",f"svc:{k}:{ident or i}")] for i,(ident,(n,price,mins)) in enumerate(options(k))]+[[("Назад","book")]])
+    elif p[0]=="svc" and len(p)==3 and p[1] in SERVICES:
+        k = p[1]
+        item = None
+        for index, (ident, option) in enumerate(options(k)):
+            original_index = int(ident.rsplit("-", 1)[-1]) - 1 if ident else index
+            if p[2] == ident or p[2] == str(original_index):
+                item = ident, option
+                break
+        if item is None:
+            await show(q, "Услуга недоступна.", [[("К услугам", "book")]])
+            return
+        ident, (n,price,mins) = item
+        await state.update_data(service=n,service_id=ident,price=price,mins=mins,category=k,old=0)
         await show(q,f"{n}\n{price} ₽ · {mins} мин\n\nВыберите мастера:", [[(m,f"master:{k}:{i}")] for i,m in enumerate(MASTERS[k])]+[[("Назад","cat:"+k)]])
     elif p[0]=="master" and len(p)==3 and data.get("category")==p[1] and p[2].isdigit() and int(p[2])<len(MASTERS[p[1]]):
         await state.update_data(master=MASTERS[p[1]][int(p[2])])
@@ -84,7 +120,7 @@ async def handle(q: CallbackQuery, state: FSMContext, bot: Bot):
         for i in range(20):
             start=datetime.combine(day,time(10))+timedelta(minutes=30*i)
             end=start+timedelta(minutes=data["mins"])
-            if start>now() and end<=datetime.combine(day,time(20)) and db.available(data["master"],start.isoformat(),end.isoformat(),data.get("old",0)):
+            if start>now() and end<=datetime.combine(day,time(20)) and slot_available(data, start, end):
                 rows.append((start.strftime("%H:%M"),"slot:"+start.isoformat(timespec="minutes")))
         await show(q,"Выберите время (МСК при стандартной настройке):" if rows else "Нет свободного времени. Выберите другую дату.",[rows[i:i+3] for i in range(0,len(rows),3)]+[[("Другая дата","dates")]])
     elif action.startswith("slot:") and data.get("master"):
@@ -93,7 +129,7 @@ async def handle(q: CallbackQuery, state: FSMContext, bot: Bot):
         except ValueError:
             return
         end=start+timedelta(minutes=data["mins"])
-        if start<=now() or not now().date()<=start.date()<=now().date()+timedelta(days=6) or start.time()<time(10) or end.date()!=start.date() or end.time()>time(20) or not db.available(data["master"],start.isoformat(),end.isoformat(),data.get("old",0)):
+        if start<=now() or not now().date()<=start.date()<=now().date()+timedelta(days=6) or start.time()<time(10) or end.date()!=start.date() or end.time()>time(20) or not slot_available(data, start, end):
             await show(q,"Время недоступно.",[[("Выбрать другое","dates")]])
             return
         await state.update_data(start=start.isoformat(),end=end.isoformat())
@@ -102,14 +138,23 @@ async def handle(q: CallbackQuery, state: FSMContext, bot: Bot):
         if datetime.fromisoformat(data["start"])<=now():
             await show(q,"Время уже прошло.",[[("Другая дата","dates")]])
             return
-        ident=db.book(q.from_user.id,data["service"],data["master"],data["start"],data["end"],data["price"],data.get("old",0))
+        linked = bool(mini_app_url())
+        old = data.get("old", 0)
+        service_id = data.get("service_id")
+        def validate(con):
+            return classic.permits(con, data["master"], datetime.fromisoformat(data["start"]),
+                                   datetime.fromisoformat(data["end"]), service_id, None if old else data["price"])
+        def notify(con, ident, previous):
+            classic.notify(con, ident, previous, service_id)
+        ident = db.book(q.from_user.id, data["service"], data["master"], data["start"], data["end"],
+                        data["price"], old, validate=validate if linked else None, notify=notify if linked else None)
         if not ident:
             await show(q,"Время уже занято или запись изменена.",[[("Выбрать время","dates")]])
             return
         await state.clear()
         await show(q,f"✅ Запись №{ident} подтверждена!\n{data['service']}\n{data['master']}\n{datetime.fromisoformat(data['start']):%d.%m.%Y %H:%M}\n\nЭто учебная запись.",[[("Мои записи","mine")]])
         admin=os.getenv("ADMIN_CHAT_ID")
-        if admin:
+        if admin and not linked:
             try:
                 await bot.send_message(int(admin),f"Демо-запись №{ident}\n{data['service']}\n{data['master']}\n{data['start']}")
             except Exception:
@@ -133,11 +178,14 @@ async def handle(q: CallbackQuery, state: FSMContext, bot: Bot):
         elif p[0]=="cancel":
             await show(q,f"Отменить запись №{ident}?",[[("Да, отменить",f"yescancel:{ident}"),("Нет","mine")]])
         elif p[0]=="yescancel":
-            db.cancel(q.from_user.id,ident)
-            await show(q,"Запись отменена.",[[("Мои записи","mine")]])
+            changed = db.cancel(q.from_user.id, ident, notify=classic.notify if mini_app_url() else None)
+            await show(q,"Запись отменена." if changed else "Запись уже изменена.",[[("Мои записи","mine")]])
         else:
             await state.clear()
-            await state.update_data(service=r["service"],master=r["master"],price=r["price"],mins=int((datetime.fromisoformat(r["end"])-datetime.fromisoformat(r["start"])).total_seconds()/60),old=ident)
+            minutes = int((datetime.fromisoformat(r["end"]) - datetime.fromisoformat(r["start"])).total_seconds()/60)
+            service_id = r.get("service_id") or LEGACY_SERVICES.get((r["service"], r["price"], minutes))
+            await state.update_data(service=r["service"], service_id=service_id, master=r["master"],
+                                    price=r["price"], mins=minutes, old=ident)
             await dates(q)
     else:
         await show(q,"Начните заново из главного меню.",[])
@@ -154,9 +202,17 @@ async def main():
     if not token:
         raise SystemExit("Set BOT_TOKEN in .env")
     logging.basicConfig(level=logging.INFO)
-    bot=Bot(token)
-    await bot.delete_webhook(drop_pending_updates=False)
-    await dp.start_polling(bot)
+    settings = Settings()
+    if settings.app_url:
+        migrate(settings.database)
+    # The cloud HTTP proxy is supplied through environment variables.
+    from functools import partial
+    from aiohttp import ClientSession
+    from aiogram.client.session import aiohttp as transport
+    transport.ClientSession = partial(ClientSession, trust_env=True)
+    async with Bot(token).context() as bot:
+        await bot.delete_webhook(drop_pending_updates=False)
+        await dp.start_polling(bot, close_bot_session=False)
 
 if __name__=="__main__":
     asyncio.run(main())

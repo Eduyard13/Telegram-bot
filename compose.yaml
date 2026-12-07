@@ -1,0 +1,27 @@
+services:
+  app:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_PATH: /data/salon.sqlite3
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - salon:/data
+    restart: unless-stopped
+  bot:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_PATH: /data/salon.sqlite3
+    command: ["python", "bot.py"]
+    volumes:
+      - salon:/data
+    healthcheck:
+      disable: true
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+volumes:
+  salon:

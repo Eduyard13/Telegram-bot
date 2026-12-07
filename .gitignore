@@ -8,3 +8,7 @@ __pycache__/
 *.sqlite3-*
 /data/
 .pytest_cache/
+frontend/node_modules/
+frontend/dist/
+frontend/playwright-report/
+frontend/test-results/
