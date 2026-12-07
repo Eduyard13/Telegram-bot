@@ -3,6 +3,8 @@ services:
     build: .
     env_file: .env
     environment:
+      RUN_TELEGRAM_BOT: "0"
+      PORT: "3000"
       DATABASE_PATH: /data/salon.sqlite3
     ports:
       - "127.0.0.1:3000:3000"

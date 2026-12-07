@@ -19,5 +19,5 @@ VOLUME ["/data"]
 USER lumiere
 EXPOSE 3000
 HEALTHCHECK --interval=20s --timeout=4s --start-period=10s \
-  CMD ["python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:3000/api/health', timeout=3).close()"]
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "3000"]
+  CMD ["python", "-m", "backend.launch", "--healthcheck"]
+CMD ["python", "-m", "backend.launch"]
