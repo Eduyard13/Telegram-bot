@@ -15,7 +15,6 @@ RUN pip install --no-cache-dir -r requirements.txt && pip check \
 COPY --chown=lumiere:lumiere backend/ backend/
 COPY --chown=lumiere:lumiere bot.py catalog.py database.py ./
 COPY --from=frontend --chown=lumiere:lumiere /build/dist/ frontend/dist/
-VOLUME ["/data"]
 USER lumiere
 EXPOSE 3000
 HEALTHCHECK --interval=20s --timeout=4s --start-period=10s \
